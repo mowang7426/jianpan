@@ -846,95 +846,98 @@ static void RKEffectPreferencesChanged(CFNotificationCenterRef center, void *obs
 
 // A moving light segment follows the gutter network; never expands radially.
 - (void)rk_showWanderingGuttersAtPoint:(CGPoint)point {
-    CGRect key = [self pressedKeyAtPoint:point];
-    if (CGRectIsNull(key) || CGRectIsEmpty(self.bounds)) return;
-    CALayer *mask = [self usesNativeKeycapGlow] ? [self nativeGutterMask] : [self keyGutterMask];
+    CGRect key=[self pressedKeyAtPoint:point];
+    if (CGRectIsNull(key) || !self.keyFrames.count) return;
+    CALayer *mask=[self usesNativeKeycapGlow] ? [self nativeGutterMask] : [self keyGutterMask];
     if (!mask) return;
-    CGFloat alpha = [self number:@"Opacity" fallback:.65 low:0 high:1];
-    CGFloat brightness = [self number:@"Brightness" fallback:.95 low:0 high:1];
-    if (alpha <= 0 || brightness <= 0) return;
-    // A single active network, including during fast typing and style switches.
+    CGFloat alpha=[self number:@"Opacity" fallback:.65 low:0 high:1];
+    CGFloat brightness=[self number:@"Brightness" fallback:.95 low:0 high:1];
+    if (alpha<=0 || brightness<=0) return;
     for (CALayer *old in self.layer.sublayers.copy) [old removeFromSuperlayer];
-    BOOL fast = RKAdaptiveFastInput() || RKAdaptiveLevel() >= 2;
-    BOOL reduce = UIAccessibilityIsReduceMotionEnabled();
-    CGFloat duration = fast ? .8 : MIN(1.8,MAX(1.1,[self number:@"Duration" fallback:.55 low:.15 high:1.2]*2.4));
-    NSInteger mode = (NSInteger)[self number:@"ColorMode" fallback:0 low:0 high:2];
-    self.hue = fmod(self.hue+.137,1);
-    CGFloat hue = mode == 1 ? [self number:@"Hue" fallback:.55 low:0 high:1] :
-        (mode == 2 ? point.x/MAX(1,self.bounds.size.width) : self.hue);
-    CGRect bed = CGRectNull;
-    NSMutableArray<NSNumber *> *rows = [NSMutableArray array];
-    for (NSValue *v in self.keyFrames) {
-        CGRect rect = v.CGRectValue; bed = CGRectUnion(bed,rect);
-        CGFloat y = MIN(CGRectGetMaxY(self.bounds)-2,CGRectGetMaxY(rect)+1);
-        BOOL exists = NO;
-        for (NSNumber *n in rows) if (fabs(n.doubleValue-y)<8) { exists=YES; break; }
-        if (!exists) [rows addObject:@(y)];
-    }
-    [rows sortUsingSelector:@selector(compare:)];
-    if (!rows.count || CGRectIsNull(bed)) return;
-    CGFloat left = MAX(CGRectGetMinX(self.bounds)+2,CGRectGetMinX(bed)+2);
-    CGFloat right = MIN(CGRectGetMaxX(self.bounds)-2,CGRectGetMaxX(bed)-2);
-    CGFloat x = CGRectGetMidX(key), y = CGRectGetMaxY(key)+1;
-    CALayer *pulse = [CALayer layer]; pulse.name=@"RKWanderingGutters";
-    pulse.frame=self.bounds; pulse.bounds=self.bounds; pulse.mask=mask; pulse.opacity=0;
+    CGPoint origin=CGPointMake(CGRectGetMidX(key),CGRectGetMaxY(key)+1);
+    CGFloat speed=MAX(300,self.bounds.size.width*1.3);
+    CGFloat lifetime=1.65;
+    self.hue=fmod(self.hue+.137,1);
+    NSInteger mode=(NSInteger)[self number:@"ColorMode" fallback:0 low:0 high:2];
+    CGFloat hue=mode==1 ? [self number:@"Hue" fallback:.55 low:0 high:1] : self.hue;
+    UIColor *color=[UIColor colorWithHue:hue saturation:[self neonSaturation:1] brightness:brightness alpha:1];
+    CALayer *pulse=[CALayer layer]; pulse.name=@"RKWanderingGutters";
+    pulse.frame=self.bounds; pulse.mask=mask; pulse.opacity=0;
     [self.layer addSublayer:pulse];
-    // The delayed tail must remain at zero before its beginTime. Otherwise
-    // Core Animation uses the model value (1), hiding the beginning of the path.
-    CALayer *originGlow = [CALayer layer];
-    originGlow.frame = CGRectMake(CGRectGetMinX(key)+2, y-3,
-                                 MAX(2,CGRectGetWidth(key)-4), 6);
-    originGlow.cornerRadius = 3;
-    originGlow.backgroundColor = [UIColor colorWithHue:hue saturation:[self neonSaturation:1]
-                                           brightness:brightness alpha:1].CGColor;
-    [pulse addSublayer:originGlow];
-    CAKeyframeAnimation *ignite = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
-    ignite.values = @[@0,@1,@.65,@0]; ignite.keyTimes = @[@0,@.06,@.22,@1];
-    ignite.duration = MIN(.55,duration); originGlow.opacity = 0;
-    [originGlow addAnimation:ignite forKey:@"pressedKeyIgnition"];
-    NSUInteger streams = (fast || reduce) ? 1 : 3;
-    for (NSUInteger i=0;i<streams;i++) {
-        UIBezierPath *path=[UIBezierPath bezierPath];
-        [path moveToPoint:CGPointMake(x,y)];
-        // Alternating traversals carry the tail through separate row gutters.
-        BOOL toRight = i%2==0;
-        [path addLineToPoint:CGPointMake(toRight?right:left,y)];
-        for (NSUInteger j=0;j<rows.count;j++) {
-            NSUInteger index = i==1 ? rows.count-1-j : j;
-            CGFloat rowY = rows[index].doubleValue;
-            [path addLineToPoint:CGPointMake(toRight?right:left,rowY)];
-            toRight=!toRight;
-            [path addLineToPoint:CGPointMake(toRight?right:left,rowY)];
+    // Branch from the pressed key's lower edge into the connected gutter grid.
+    // Each route grows from its source; distance controls arrival, not a circle mask.
+    NSMutableArray<NSNumber *> *rows=[NSMutableArray array];
+    NSMutableArray<NSNumber *> *columns=[NSMutableArray array];
+    CGRect bed=CGRectNull;
+    for (NSValue *v in self.keyFrames) {
+        CGRect r=v.CGRectValue; bed=CGRectUnion(bed,r);
+        CGFloat yy=CGRectGetMaxY(r)+1;
+        BOOL found=NO;
+        for (NSNumber *n in rows) if (fabs(n.doubleValue-yy)<7) {found=YES;break;}
+        if (!found) [rows addObject:@(yy)];
+        // Use gaps adjacent to the pressed row, so all branches have a visible
+        // connection to the initial horizontal gutter rather than remote starts.
+        if (fabs(CGRectGetMidY(r)-CGRectGetMidY(key))<8) {
+            CGFloat xx=CGRectGetMaxX(r)+1;
+            BOOL duplicate=NO;
+            for (NSNumber *n in columns) if (fabs(n.doubleValue-xx)<7) {duplicate=YES;break;}
+            if (!duplicate) [columns addObject:@(xx)];
         }
-        UIColor *color=[UIColor colorWithHue:fmod(hue+(mode==1?0:i*.075),1)
-            saturation:[self neonSaturation:1] brightness:brightness alpha:1];
-        for (NSUInteger pass=0;pass<2;pass++) {
-            CAShapeLayer *line=[CAShapeLayer layer]; line.frame=self.bounds; line.bounds=self.bounds;
-            line.path=path.CGPath; line.fillColor=UIColor.clearColor.CGColor;
-            line.strokeColor=[color colorWithAlphaComponent:pass?1:.22].CGColor;
-            line.lineWidth=pass?4:12; line.lineCap=kCALineCapRound; line.lineJoin=kCALineJoinRound;
-            line.strokeStart=1; line.strokeEnd=1; [pulse addSublayer:line];
-            if (reduce) { line.strokeStart=0; line.strokeEnd=.16; continue; }
-            CABasicAnimation *head=[CABasicAnimation animationWithKeyPath:@"strokeEnd"];
-            head.fromValue=@0; head.toValue=@1; head.duration=duration*.82;
-            head.fillMode=kCAFillModeBoth; head.removedOnCompletion=NO;
-            CABasicAnimation *tail=[CABasicAnimation animationWithKeyPath:@"strokeStart"];
-            tail.fromValue=@0; tail.toValue=@1; tail.beginTime=duration*.18; tail.duration=duration*.82;
-            tail.fillMode=kCAFillModeBoth; tail.removedOnCompletion=NO;
-            CAAnimationGroup *travel=[CAAnimationGroup animation]; travel.animations=@[head,tail];
-            travel.fillMode=kCAFillModeBoth; travel.removedOnCompletion=NO;
-            travel.duration=duration; travel.beginTime=[pulse convertTime:CACurrentMediaTime() fromLayer:nil]+i*.06;
-            [line addAnimation:travel forKey:@"gutterTravel"];
+    }
+    CGFloat left=CGRectGetMinX(bed)-1,right=CGRectGetMaxX(bed)+1;
+    [columns addObject:@(left)];
+    NSMutableArray<UIBezierPath *> *paths=[NSMutableArray array];
+    NSMutableArray<NSNumber *> *delays=[NSMutableArray array];
+    NSMutableArray<NSNumber *> *lengths=[NSMutableArray array];
+    for (NSNumber *edge in @[@(left),@(right)]) {
+        UIBezierPath *p=[UIBezierPath bezierPath]; [p moveToPoint:origin];
+        [p addLineToPoint:CGPointMake(edge.doubleValue,origin.y)];
+        [paths addObject:p]; [delays addObject:@0]; [lengths addObject:@(fabs(edge.doubleValue-origin.x))];
+    }
+    // The two edge trunks turn into every row; inner trunks provide nearby
+    // branches, clipped by the same gutter mask used by the underlight.
+    NSUInteger count=0;
+    for (NSNumber *column in columns) {
+        if (count++>=13) break;
+        CGFloat x=column.doubleValue;
+        for (NSNumber *row in rows) {
+            CGFloat y=row.doubleValue;
+            if (fabs(y-origin.y)<7) continue;
+            UIBezierPath *p=[UIBezierPath bezierPath];
+            [p moveToPoint:CGPointMake(x,origin.y)]; [p addLineToPoint:CGPointMake(x,y)];
+            [paths addObject:p]; [delays addObject:@(fabs(x-origin.x)/speed)];
+            [lengths addObject:@(fabs(y-origin.y))];
         }
+    }
+    for (NSNumber *row in rows) {
+        CGFloat y=row.doubleValue; if (fabs(y-origin.y)<7) continue;
+        for (NSNumber *edge in @[@(left),@(right)]) {
+            CGFloat x=edge.doubleValue;
+            UIBezierPath *p=[UIBezierPath bezierPath]; [p moveToPoint:CGPointMake(x,y)];
+            [p addLineToPoint:CGPointMake(x==left?right:left,y)];
+            [paths addObject:p]; [delays addObject:@((fabs(x-origin.x)+fabs(y-origin.y))/speed)];
+            [lengths addObject:@(right-left)];
+        }
+    }
+    CFTimeInterval now=[pulse convertTime:CACurrentMediaTime() fromLayer:nil];
+    for (NSUInteger i=0;i<paths.count;i++) {
+        CAShapeLayer *line=[CAShapeLayer layer]; line.frame=self.bounds;
+        line.path=paths[i].CGPath; line.fillColor=UIColor.clearColor.CGColor;
+        line.strokeColor=[color colorWithAlphaComponent:.65].CGColor;
+        line.lineWidth=8; line.lineCap=kCALineCapRound; line.lineJoin=kCALineJoinRound;
+        line.strokeEnd=0; [pulse addSublayer:line];
+        CABasicAnimation *grow=[CABasicAnimation animationWithKeyPath:@"strokeEnd"];
+        grow.fromValue=@0; grow.toValue=@1; grow.beginTime=now+delays[i].doubleValue;
+        grow.duration=MAX(.04,lengths[i].doubleValue/speed);
+        grow.fillMode=kCAFillModeBoth; grow.removedOnCompletion=NO;
+        [line addAnimation:grow forKey:@"connectedGutterSpread"];
+        lifetime=MAX(lifetime,delays[i].doubleValue+grow.duration+.45);
     }
     CAKeyframeAnimation *fade=[CAKeyframeAnimation animationWithKeyPath:@"opacity"];
-    fade.values=@[@0,@(alpha),@(alpha),@0]; fade.keyTimes=@[@0,@.08,@.72,@1];
-    fade.duration=duration+.18; [pulse addAnimation:fade forKey:@"gutterLifetime"];
-    // One bounded cleanup per gesture; no display link or per-frame path work.
+    fade.values=@[@0,@(alpha),@(alpha),@0]; fade.keyTimes=@[@0,@.03,@.68,@1];
+    fade.duration=lifetime; [pulse addAnimation:fade forKey:@"networkLifetime"];
     __weak CALayer *weakPulse=pulse;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)((duration+.2)*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-        [weakPulse removeFromSuperlayer];
-    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)((lifetime+.05)*NSEC_PER_SEC)),dispatch_get_main_queue(),^{[weakPulse removeFromSuperlayer];});
 }
 
 - (void)showRippleAtPoint:(CGPoint)point sourceView:(UIView *)sourceView {
