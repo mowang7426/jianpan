@@ -879,6 +879,19 @@ static void RKEffectPreferencesChanged(CFNotificationCenterRef center, void *obs
     CALayer *pulse = [CALayer layer]; pulse.name=@"RKWanderingGutters";
     pulse.frame=self.bounds; pulse.bounds=self.bounds; pulse.mask=mask; pulse.opacity=0;
     [self.layer addSublayer:pulse];
+    // The delayed tail must remain at zero before its beginTime. Otherwise
+    // Core Animation uses the model value (1), hiding the beginning of the path.
+    CALayer *originGlow = [CALayer layer];
+    originGlow.frame = CGRectMake(CGRectGetMinX(key)+2, y-3,
+                                 MAX(2,CGRectGetWidth(key)-4), 6);
+    originGlow.cornerRadius = 3;
+    originGlow.backgroundColor = [UIColor colorWithHue:hue saturation:[self neonSaturation:1]
+                                           brightness:brightness alpha:1].CGColor;
+    [pulse addSublayer:originGlow];
+    CAKeyframeAnimation *ignite = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+    ignite.values = @[@0,@1,@.65,@0]; ignite.keyTimes = @[@0,@.06,@.22,@1];
+    ignite.duration = MIN(.55,duration); originGlow.opacity = 0;
+    [originGlow addAnimation:ignite forKey:@"pressedKeyIgnition"];
     NSUInteger streams = (fast || reduce) ? 1 : 3;
     for (NSUInteger i=0;i<streams;i++) {
         UIBezierPath *path=[UIBezierPath bezierPath];
@@ -904,9 +917,12 @@ static void RKEffectPreferencesChanged(CFNotificationCenterRef center, void *obs
             if (reduce) { line.strokeStart=0; line.strokeEnd=.16; continue; }
             CABasicAnimation *head=[CABasicAnimation animationWithKeyPath:@"strokeEnd"];
             head.fromValue=@0; head.toValue=@1; head.duration=duration*.82;
+            head.fillMode=kCAFillModeBoth; head.removedOnCompletion=NO;
             CABasicAnimation *tail=[CABasicAnimation animationWithKeyPath:@"strokeStart"];
             tail.fromValue=@0; tail.toValue=@1; tail.beginTime=duration*.18; tail.duration=duration*.82;
+            tail.fillMode=kCAFillModeBoth; tail.removedOnCompletion=NO;
             CAAnimationGroup *travel=[CAAnimationGroup animation]; travel.animations=@[head,tail];
+            travel.fillMode=kCAFillModeBoth; travel.removedOnCompletion=NO;
             travel.duration=duration; travel.beginTime=[pulse convertTime:CACurrentMediaTime() fromLayer:nil]+i*.06;
             [line addAnimation:travel forKey:@"gutterTravel"];
         }
