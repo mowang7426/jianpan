@@ -848,8 +848,15 @@ static void RKEffectPreferencesChanged(CFNotificationCenterRef center, void *obs
 - (void)rk_showWanderingGuttersAtPoint:(CGPoint)point {
     CGRect key=[self pressedKeyAtPoint:point];
     if (CGRectIsNull(key) || !self.keyFrames.count) return;
-    CALayer *mask=[self usesNativeKeycapGlow] ? [self nativeGutterMask] : [self keyGutterMask];
-    if (!mask) return;
+    // This effect has its own key-bed clip: never illuminate the candidate bar.
+    CGRect keyBed=CGRectNull;
+    for (NSValue *value in self.keyFrames) keyBed=CGRectUnion(keyBed,value.CGRectValue);
+    if (CGRectIsNull(keyBed) || CGRectIsEmpty(keyBed)) return;
+    CGRect clip=CGRectIntersection(CGRectInset(keyBed,-2,0),self.bounds);
+    UIBezierPath *gaps=[UIBezierPath bezierPathWithRect:clip];
+    for (UIBezierPath *face in self.cachedFacePaths) [gaps appendPath:face];
+    CAShapeLayer *mask=[CAShapeLayer layer]; mask.frame=self.bounds;
+    mask.path=gaps.CGPath; mask.fillRule=kCAFillRuleEvenOdd;
     CGFloat alpha=[self number:@"Opacity" fallback:.65 low:0 high:1];
     CGFloat brightness=[self number:@"Brightness" fallback:.95 low:0 high:1];
     if (alpha<=0 || brightness<=0) return;
@@ -884,6 +891,10 @@ static void RKEffectPreferencesChanged(CFNotificationCenterRef center, void *obs
             if (!duplicate) [columns addObject:@(xx)];
         }
     }
+    // Include the top edge, not just each row's bottom edge. This reaches
+    // the upper numeric row while staying inside the actual key-bed bounds.
+    CGFloat topEdge=CGRectGetMinY(bed)+1;
+    [rows addObject:@(topEdge)];
     CGFloat left=CGRectGetMinX(bed)-1,right=CGRectGetMaxX(bed)+1;
     [columns addObject:@(left)];
     NSMutableArray<UIBezierPath *> *paths=[NSMutableArray array];
@@ -924,7 +935,7 @@ static void RKEffectPreferencesChanged(CFNotificationCenterRef center, void *obs
         CAShapeLayer *line=[CAShapeLayer layer]; line.frame=self.bounds;
         line.path=paths[i].CGPath; line.fillColor=UIColor.clearColor.CGColor;
         line.strokeColor=[color colorWithAlphaComponent:.65].CGColor;
-        line.lineWidth=8; line.lineCap=kCALineCapRound; line.lineJoin=kCALineJoinRound;
+        line.lineWidth=3; line.lineCap=kCALineCapRound; line.lineJoin=kCALineJoinRound;
         line.strokeEnd=0; [pulse addSublayer:line];
         CABasicAnimation *grow=[CABasicAnimation animationWithKeyPath:@"strokeEnd"];
         grow.fromValue=@0; grow.toValue=@1; grow.beginTime=now+delays[i].doubleValue;
