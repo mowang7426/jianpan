@@ -844,6 +844,83 @@ static void RKEffectPreferencesChanged(CFNotificationCenterRef center, void *obs
 }
 
 
+// A moving light segment follows the gutter network; never expands radially.
+- (void)rk_showWanderingGuttersAtPoint:(CGPoint)point {
+    CGRect key = [self pressedKeyAtPoint:point];
+    if (CGRectIsNull(key) || CGRectIsEmpty(self.bounds)) return;
+    CALayer *mask = [self usesNativeKeycapGlow] ? [self nativeGutterMask] : [self keyGutterMask];
+    if (!mask) return;
+    CGFloat alpha = [self number:@"Opacity" fallback:.65 low:0 high:1];
+    CGFloat brightness = [self number:@"Brightness" fallback:.95 low:0 high:1];
+    if (alpha <= 0 || brightness <= 0) return;
+    // A single active network, including during fast typing and style switches.
+    for (CALayer *old in self.layer.sublayers.copy) [old removeFromSuperlayer];
+    BOOL fast = RKAdaptiveFastInput() || RKAdaptiveLevel() >= 2;
+    BOOL reduce = UIAccessibilityIsReduceMotionEnabled();
+    CGFloat duration = fast ? .8 : MIN(1.8,MAX(1.1,[self number:@"Duration" fallback:.55 low:.15 high:1.2]*2.4));
+    NSInteger mode = (NSInteger)[self number:@"ColorMode" fallback:0 low:0 high:2];
+    self.hue = fmod(self.hue+.137,1);
+    CGFloat hue = mode == 1 ? [self number:@"Hue" fallback:.55 low:0 high:1] :
+        (mode == 2 ? point.x/MAX(1,self.bounds.size.width) : self.hue);
+    CGRect bed = CGRectNull;
+    NSMutableArray<NSNumber *> *rows = [NSMutableArray array];
+    for (NSValue *v in self.keyFrames) {
+        CGRect rect = v.CGRectValue; bed = CGRectUnion(bed,rect);
+        CGFloat y = MIN(CGRectGetMaxY(self.bounds)-2,CGRectGetMaxY(rect)+1);
+        BOOL exists = NO;
+        for (NSNumber *n in rows) if (fabs(n.doubleValue-y)<8) { exists=YES; break; }
+        if (!exists) [rows addObject:@(y)];
+    }
+    [rows sortUsingSelector:@selector(compare:)];
+    if (!rows.count || CGRectIsNull(bed)) return;
+    CGFloat left = MAX(CGRectGetMinX(self.bounds)+2,CGRectGetMinX(bed)+2);
+    CGFloat right = MIN(CGRectGetMaxX(self.bounds)-2,CGRectGetMaxX(bed)-2);
+    CGFloat x = CGRectGetMidX(key), y = CGRectGetMaxY(key)+1;
+    CALayer *pulse = [CALayer layer]; pulse.name=@"RKWanderingGutters";
+    pulse.frame=self.bounds; pulse.bounds=self.bounds; pulse.mask=mask; pulse.opacity=0;
+    [self.layer addSublayer:pulse];
+    NSUInteger streams = (fast || reduce) ? 1 : 3;
+    for (NSUInteger i=0;i<streams;i++) {
+        UIBezierPath *path=[UIBezierPath bezierPath];
+        [path moveToPoint:CGPointMake(x,y)];
+        // Alternating traversals carry the tail through separate row gutters.
+        BOOL toRight = i%2==0;
+        [path addLineToPoint:CGPointMake(toRight?right:left,y)];
+        for (NSUInteger j=0;j<rows.count;j++) {
+            NSUInteger index = i==1 ? rows.count-1-j : j;
+            CGFloat rowY = rows[index].doubleValue;
+            [path addLineToPoint:CGPointMake(toRight?right:left,rowY)];
+            toRight=!toRight;
+            [path addLineToPoint:CGPointMake(toRight?right:left,rowY)];
+        }
+        UIColor *color=[UIColor colorWithHue:fmod(hue+(mode==1?0:i*.075),1)
+            saturation:[self neonSaturation:1] brightness:brightness alpha:1];
+        for (NSUInteger pass=0;pass<2;pass++) {
+            CAShapeLayer *line=[CAShapeLayer layer]; line.frame=self.bounds; line.bounds=self.bounds;
+            line.path=path.CGPath; line.fillColor=UIColor.clearColor.CGColor;
+            line.strokeColor=[color colorWithAlphaComponent:pass?1:.22].CGColor;
+            line.lineWidth=pass?4:12; line.lineCap=kCALineCapRound; line.lineJoin=kCALineJoinRound;
+            line.strokeStart=1; line.strokeEnd=1; [pulse addSublayer:line];
+            if (reduce) { line.strokeStart=0; line.strokeEnd=.16; continue; }
+            CABasicAnimation *head=[CABasicAnimation animationWithKeyPath:@"strokeEnd"];
+            head.fromValue=@0; head.toValue=@1; head.duration=duration*.82;
+            CABasicAnimation *tail=[CABasicAnimation animationWithKeyPath:@"strokeStart"];
+            tail.fromValue=@0; tail.toValue=@1; tail.beginTime=duration*.18; tail.duration=duration*.82;
+            CAAnimationGroup *travel=[CAAnimationGroup animation]; travel.animations=@[head,tail];
+            travel.duration=duration; travel.beginTime=[pulse convertTime:CACurrentMediaTime() fromLayer:nil]+i*.06;
+            [line addAnimation:travel forKey:@"gutterTravel"];
+        }
+    }
+    CAKeyframeAnimation *fade=[CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+    fade.values=@[@0,@(alpha),@(alpha),@0]; fade.keyTimes=@[@0,@.08,@.72,@1];
+    fade.duration=duration+.18; [pulse addAnimation:fade forKey:@"gutterLifetime"];
+    // One bounded cleanup per gesture; no display link or per-frame path work.
+    __weak CALayer *weakPulse=pulse;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)((duration+.2)*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+        [weakPulse removeFromSuperlayer];
+    });
+}
+
 - (void)showRippleAtPoint:(CGPoint)point sourceView:(UIView *)sourceView {
     // Configuration is cached and invalidated by the settings Darwin notification.
     // Do not perform preference/transport checks on every key press.
@@ -855,10 +932,11 @@ static void RKEffectPreferencesChanged(CFNotificationCenterRef center, void *obs
         return;
     }
     if (!self.window || self.hidden) return;
-    NSInteger style = (NSInteger)[self number:@"EffectStyle" fallback:0 low:0 high:6];
+    NSInteger style = (NSInteger)[self number:@"EffectStyle" fallback:0 low:0 high:7];
     if(style==4){[self showAmbientBedAtPoint:point];return;}
     if(style==5){[self showMechanicalWaveAtPoint:point];return;}
     if(style==6){[self showKeyBottomSpreadAtPoint:point];return;}
+    if(style==7){[self rk_showWanderingGuttersAtPoint:point];return;}
     // Bed-only styles must not coexist with a captured keycap feedback layer.
     if (style == 0 || style == 1 || style >= 3) [self clearLegacyKeycapFeedback];
     // Keep the user's original configured style; adaptive mode only reduces work.
